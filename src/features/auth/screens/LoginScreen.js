@@ -143,7 +143,14 @@ export default function LoginScreen({ navigation }) {
             <Text style={s.stripSep}>│</Text>
             <Text style={s.stripLabel}>BUILD v1.2</Text>
             <View style={{ flex: 1 }} />
-            <Text style={s.stripLabel}>MediX POS & ERP</Text>
+            <View style={s.headerAffiliation}>
+                <Text style={s.headerAffiliationText}>a product of</Text>
+                <Image
+                    source={require('../../../../assets/simnosoft-logo.png')}
+                    style={s.headerAffiliationLogo}
+                    resizeMode="contain"
+                />
+            </View>
         </View>
     );
 
@@ -393,6 +400,21 @@ const s = StyleSheet.create({
         fontWeight: '700',
         color: T.stripHi,
         letterSpacing: 0.5,
+    },
+    headerAffiliation: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+    },
+    headerAffiliationText: {
+        fontSize: 11,
+        fontWeight: '600',
+        color: 'rgba(255,255,255,0.7)',
+        letterSpacing: 0.3,
+    },
+    headerAffiliationLogo: {
+        width: 58,
+        height: 16.5,
     },
 
     // ── LEFT PANEL ─────────────────────────────────────────────────────────

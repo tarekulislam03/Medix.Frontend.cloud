@@ -189,6 +189,16 @@ export default function MainLayout() {
                                 resizeMode="contain"
                             />
                         </TouchableOpacity>
+                        <View style={styles.brandAffiliation}>
+                            <Text style={[styles.brandAffiliationText, r.isSmall && { fontSize: 11 }]}>
+                                a product of
+                            </Text>
+                            <Image
+                                source={require('../../../assets/simnosoft-logo.png')}
+                                style={[styles.brandAffiliationLogo, r.isSmall && { width: 60, height: 17 }]}
+                                resizeMode="contain"
+                            />
+                        </View>
                     </View>
                 </View>
                 {!r.isSmall && (
@@ -396,8 +406,27 @@ const styles = StyleSheet.create({
     },
     topBarBrand: {
         flexDirection: 'row',
-
+        alignItems: 'center',
         marginLeft: 5,
+    },
+    brandAffiliation: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        marginLeft: 10,
+        paddingLeft: 10,
+        borderLeftWidth: 1,
+        borderLeftColor: 'rgba(255,255,255,0.18)',
+        gap: 6,
+    },
+    brandAffiliationText: {
+        fontSize: 13.5,
+        color: 'rgba(255,255,255,0.85)',
+        fontWeight: '600',
+        letterSpacing: 0.3,
+    },
+    brandAffiliationLogo: {
+        width: 75,
+        height: 21,
     },
     topBarTitle: {
         fontWeight: '500',
