@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import {
     View,
@@ -35,6 +35,8 @@ import imageCompression from 'browser-image-compression';
 
 
 // ─── FILTER TABS ────────────────────────────────
+const PAGE_SIZE = 50;
+
 const FILTERS = [
     { key: 'all', label: 'All products', icon: 'cube-outline' },
     { key: 'dead_stock', label: 'Dead stock', icon: 'archive-outline' },
@@ -169,10 +171,24 @@ export default function InventoryScreen({ navigation, route }) {
     const [filteredProducts, setFilteredProducts] = useState([]);
     const [loading, setLoading] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
+    const [page, setPage] = useState(1);
+    const [hasMore, setHasMore] = useState(false);
+    const [loadingMore, setLoadingMore] = useState(false);
+    const [totalMatching, setTotalMatching] = useState(0);
+    const [inventoryStats, setInventoryStats] = useState(null);
+    const fetchIdRef = useRef(0);
 
     // Filters & Search
     const [activeFilter, setActiveFilter] = useState(route?.params?.filter || 'all');
     const [searchQuery, setSearchQuery] = useState('');
+    const [debouncedSearch, setDebouncedSearch] = useState('');
+
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            setDebouncedSearch(searchQuery.trim());
+        }, 300);
+        return () => clearTimeout(timer);
+    }, [searchQuery]);
 
     useEffect(() => {
         if (route?.params?.filter) {
@@ -320,19 +336,70 @@ export default function InventoryScreen({ navigation, route }) {
     };
 
     // ─── FETCH ──────────────────────────────────────
-    const fetchProducts = useCallback(async () => {
-        setLoading(true);
-        try {
-            const response = await getProducts();
-            const list = response?.data ?? response?.products ?? response ?? [];
-            setProducts(Array.isArray(list) ? list : []);
-        } catch (err) {
-            console.log('Failed to fetch products:', err.message);
-            setProducts([]);
-        } finally {
-            setLoading(false);
+    const fetchProducts = useCallback(async (targetPage = 1, append = false) => {
+        const requestId = ++fetchIdRef.current;
+        if (append) {
+            setLoadingMore(true);
+        } else {
+            setLoading(true);
         }
-    }, []);
+        try {
+            const response = await getProducts({
+                page: targetPage,
+                limit: PAGE_SIZE,
+                filter: activeFilter,
+                search: debouncedSearch,
+            });
+            if (requestId !== fetchIdRef.current) return;
+
+            const list = response?.data ?? response?.products ?? response ?? [];
+            const items = Array.isArray(list) ? list : [];
+
+            if (append) {
+                setProducts((prev) => {
+                    const seen = new Set(prev.map((p) => p._id || p.id));
+                    const next = items.filter((p) => !seen.has(p._id || p.id));
+                    return [...prev, ...next];
+                });
+            } else {
+                setProducts(items);
+            }
+
+            if (response?.pagination) {
+                setPage(response.pagination.page || targetPage);
+                setHasMore(Boolean(response.pagination.hasMore));
+                setTotalMatching(response.pagination.total ?? items.length);
+            } else {
+                setPage(1);
+                setHasMore(false);
+                setTotalMatching(items.length);
+            }
+
+            if (response?.stats) {
+                setInventoryStats(response.stats);
+            }
+        } catch (err) {
+            if (requestId !== fetchIdRef.current) return;
+            console.log('Failed to fetch products:', err.message);
+            if (!append) {
+                setProducts([]);
+                setHasMore(false);
+            }
+        } finally {
+            if (requestId === fetchIdRef.current) {
+                if (append) {
+                    setLoadingMore(false);
+                } else {
+                    setLoading(false);
+                }
+            }
+        }
+    }, [activeFilter, debouncedSearch]);
+
+    const handleLoadMore = useCallback(() => {
+        if (loading || loadingMore || !hasMore) return;
+        fetchProducts(page + 1, true);
+    }, [loading, loadingMore, hasMore, page, fetchProducts]);
 
     useFocusEffect(
         useCallback(() => {
@@ -1039,46 +1106,56 @@ export default function InventoryScreen({ navigation, route }) {
     };
 
     // ─── COUNT BADGES ────────────────────────────────
-    const deadStockCount = products.filter((p) => {
-        const qty = p.quantity ?? p.stock ?? 0;
-        if (qty <= 0) return false;
-        if (!p.createdAt) return false;
-        const threeMonthsAgo = new Date();
-        threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
-        return new Date(p.createdAt) < threeMonthsAgo;
-    }).length;
+    const deadStockCount = inventoryStats
+        ? inventoryStats.deadStockCount
+        : products.filter((p) => {
+            const qty = p.quantity ?? p.stock ?? 0;
+            if (qty <= 0) return false;
+            if (!p.createdAt) return false;
+            const threeMonthsAgo = new Date();
+            threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
+            return new Date(p.createdAt) < threeMonthsAgo;
+        }).length;
 
-    const lowStockCount = products.filter((p) => {
-        const qty = p.quantity ?? p.stock ?? 0;
-        const threshold = p.alert_threshold ?? 2;
-        return qty > 0 && qty <= threshold;
-    }).length;
+    const lowStockCount = inventoryStats
+        ? inventoryStats.lowStockCount
+        : products.filter((p) => {
+            const qty = p.quantity ?? p.stock ?? 0;
+            const threshold = p.alert_threshold ?? 2;
+            return qty > 0 && qty <= threshold;
+        }).length;
 
-    const expiringSoonCount = products.filter((p) => {
-        if (p.returned_to_supplier) return false;
-        if (!p.expiry_date) return false;
-        const exp = new Date(p.expiry_date);
-        const now = new Date();
-        const threeMonths = new Date();
-        threeMonths.setMonth(threeMonths.getMonth() + 3);
-        return exp >= now && exp <= threeMonths;
-    }).length;
+    const expiringSoonCount = inventoryStats
+        ? inventoryStats.expiringSoonCount
+        : products.filter((p) => {
+            if (p.returned_to_supplier) return false;
+            if (!p.expiry_date) return false;
+            const exp = new Date(p.expiry_date);
+            const now = new Date();
+            const threeMonths = new Date();
+            threeMonths.setMonth(threeMonths.getMonth() + 3);
+            return exp >= now && exp <= threeMonths;
+        }).length;
 
-    const expiredCount = products.filter((p) => {
-        if (p.returned_to_supplier) return false;
-        if (!p.expiry_date) return false;
-        return new Date(p.expiry_date) < new Date();
-    }).length;
+    const expiredCount = inventoryStats
+        ? inventoryStats.expiredCount
+        : products.filter((p) => {
+            if (p.returned_to_supplier) return false;
+            if (!p.expiry_date) return false;
+            return new Date(p.expiry_date) < new Date();
+        }).length;
 
-
+    const totalProductCount = inventoryStats ? inventoryStats.totalProducts : products.length;
 
     const totalInventoryValue = useMemo(() => {
+        if (inventoryStats) return inventoryStats.totalInventoryValue;
         return products.reduce((sum, p) => sum + (Number(p.mrp || 0) * Number(p.quantity ?? p.stock ?? 0)), 0);
-    }, [products]);
+    }, [products, inventoryStats]);
 
     const totalLossSaved = useMemo(() => {
+        if (inventoryStats) return inventoryStats.totalLossSaved;
         return products.reduce((sum, p) => sum + (Number(p.loss_saved_amount || 0)), 0);
-    }, [products]);
+    }, [products, inventoryStats]);
 
     // ─── RENDER PRODUCT ROW ─────────────────────────
     const renderProduct = useCallback(({ item, index }) => {
@@ -1314,7 +1391,7 @@ export default function InventoryScreen({ navigation, route }) {
                     <Text style={[styles.headerTitle, r.isSmall && { fontSize: 16 }]} numberOfLines={1}>Inventory</Text>
                     {!r.isSmall && (
                         <Text style={styles.headerSub}>
-                            {products.length} products • {lowStockCount} low stock • {expiringSoonCount} expiring • Total Value: ₹{totalInventoryValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} • Loss saved from expiry: ₹{totalLossSaved.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            {totalProductCount} products • {lowStockCount} low stock • {expiringSoonCount} expiring • Total Value: ₹{totalInventoryValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} • Loss saved from expiry: ₹{totalLossSaved.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </Text>
                     )}
                 </View>
@@ -1507,6 +1584,43 @@ export default function InventoryScreen({ navigation, route }) {
                         showsVerticalScrollIndicator={true}
                         onRefresh={onRefresh}
                         refreshing={refreshing}
+                        onEndReached={handleLoadMore}
+                        onEndReachedThreshold={0.4}
+                        ListFooterComponent={() => {
+                            if (loadingMore) {
+                                return (
+                                    <View style={styles.paginationFooter}>
+                                        <ActivityIndicator size="small" color={COLORS.primary} />
+                                        <Text style={styles.paginationFooterText}>Loading more products...</Text>
+                                    </View>
+                                );
+                            }
+                            if (hasMore) {
+                                return (
+                                    <View style={styles.paginationFooter}>
+                                        <TouchableOpacity
+                                            style={styles.loadMoreBtn}
+                                            onPress={handleLoadMore}
+                                            activeOpacity={0.7}
+                                        >
+                                            <Text style={styles.loadMoreBtnText}>
+                                                Load more ({products.length} of {totalMatching})
+                                            </Text>
+                                        </TouchableOpacity>
+                                    </View>
+                                );
+                            }
+                            if (filteredProducts.length > 0 && totalMatching > PAGE_SIZE) {
+                                return (
+                                    <View style={styles.paginationFooter}>
+                                        <Text style={styles.paginationFooterText}>
+                                            Showing all {totalMatching} products
+                                        </Text>
+                                    </View>
+                                );
+                            }
+                            return null;
+                        }}
                         initialNumToRender={15}
                         maxToRenderPerBatch={15}
                         windowSize={7}
@@ -3601,6 +3715,32 @@ const styles = StyleSheet.create({
         fontSize: 12,
         fontWeight: '500',
         color: COLORS.textSecondary,
+    },
+    paginationFooter: {
+        paddingVertical: 14,
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexDirection: 'row',
+        gap: 8,
+        borderTopWidth: 0.5,
+        borderTopColor: COLORS.borderLight,
+    },
+    paginationFooterText: {
+        fontSize: 12,
+        color: COLORS.textMuted,
+    },
+    loadMoreBtn: {
+        paddingHorizontal: 16,
+        paddingVertical: 8,
+        borderRadius: RADIUS.sm,
+        borderWidth: 1,
+        borderColor: COLORS.border,
+        backgroundColor: COLORS.bgSurface,
+    },
+    loadMoreBtnText: {
+        fontSize: 12,
+        fontWeight: '500',
+        color: COLORS.primary,
     },
 });
 
